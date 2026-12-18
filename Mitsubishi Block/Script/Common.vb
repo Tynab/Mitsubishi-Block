@@ -1,10 +1,7 @@
 ﻿Imports System.Console
 Imports System.ConsoleColor
-Imports System.Diagnostics.Process
 Imports System.IO
 Imports System.IO.Directory
-Imports System.Math
-Imports System.Net
 Imports System.Runtime.CompilerServices
 Imports System.Threading.Thread
 Imports System.Windows.Forms
@@ -16,39 +13,26 @@ Imports System.Windows.Forms.MessageBoxIcon
 Friend Module Common
 #Region "Helper"
     ''' <summary>
-    ''' Check internet connection.
-    ''' </summary>
-    ''' <returns>Connection state.</returns>
-    Private Function IsNetAvail()
-        Dim objResp As WebResponse
-        Try
-            objResp = WebRequest.Create(New Uri(My.Resources.link_base)).GetResponse
-            objResp.Close()
-            objResp = Nothing
-            Return True
-        Catch ex As Exception
-            Return False
-        End Try
-    End Function
-
-    ''' <summary>
-    ''' Check update.
-    ''' </summary>
-    Private Sub ChkUpd()
-        HdrSty("アップデートの確認...")
-        If IsNetAvail() AndAlso Not (New WebClient).DownloadString(My.Resources.link_ver).Contains(My.Resources.app_ver) Then
-            MsgBox($"「{My.Resources.app_true_name}」新しいバージョンが利用可能！", 262144, Title:="更新")
-            Dim frmUpd = New FrmUpdate
-            frmUpd.ShowDialog()
-        End If
-    End Sub
-
-    ''' <summary>
     ''' Update valid license.
     ''' </summary>
     Friend Sub UpdVldLic()
         My.Settings.Chk_Key = True
         My.Settings.Save()
+    End Sub
+
+    ''' <summary>
+    ''' Carry the settings (the licence check) over from the previous version after an update.
+    ''' </summary>
+    Friend Sub UpgradeSettings()
+        Try
+            If My.Settings.UpgradeRequired Then
+                My.Settings.Upgrade()
+                My.Settings.UpgradeRequired = False
+                My.Settings.Save()
+            End If
+        Catch ex As Exception
+            ' unreadable old settings: start with the defaults
+        End Try
     End Sub
 
     ''' <summary>
@@ -78,98 +62,67 @@ Friend Module Common
 
 #Region "Master"
     ''' <summary>
-    ''' End process.
-    ''' </summary>
-    ''' <param name="name">Process name.</param>
-    Friend Sub KillPrcs(name As String)
-        If GetProcessesByName(name).Count > 0 Then
-            For Each item In GetProcessesByName(name)
-                item.Kill()
-            Next
-        End If
-    End Sub
-
-    ''' <summary>
-    ''' Run application.
-    ''' </summary>
-    Private Sub RunApp()
-        ' w
-        Dim w = 0D
-        Dim sW = "W = "
-        For i = 0 To Integer.MaxValue
-            Intro()
-            If i > 0 Then
-                HxSty(sW & vbCrLf)
-                Dim wi = InpG(vbCrLf & vbTab & $"w{i + 1} = ")
-                If wi > 0 Then
-                    w += wi
-                    sW += $" + {wi}"
-                Else
-                    Exit For
-                End If
-            Else
-                Dim wi = InpG(vbTab & $"w{i + 1} = ")
-                If wi > 0 Then
-                    w += wi
-                    sW += wi.ToString()
-                Else
-                    i = -1
-                End If
-            End If
-        Next
-        ' h
-        Dim h = 0D
-        Dim sH = "H = "
-        For i = 0 To Integer.MaxValue
-            Intro()
-            HxSty(sW & vbCrLf)
-            If i > 0 Then
-                WriteLine(sH)
-                Dim hi = InpG(vbCrLf & vbTab & $"h{i + 1} = ")
-                If hi > 0 Then
-                    h += hi
-                    sH += $" + {hi}"
-                Else
-                    Exit For
-                End If
-            Else
-                Dim hi = InpG(vbCrLf & vbTab & $"h{i + 1} = ")
-                If hi > 0 Then
-                    h += hi
-                    sH += hi.ToString()
-                Else
-                    i = -1
-                End If
-            End If
-        Next
-        ' Process
-        Dim p = Ceiling((w + h) * 2 / Pow(10, 3))
-        Dim s = Ceiling(w * h / Pow(10, 6))
-        Dim block = p + s
-        For i = 10 To Integer.MaxValue
-            If (block + i) Mod 30 = 0 Then
-                block += i
-                Exit For
-            End If
-        Next
-        ' Output
-        Dim fmt = FmtNo(w, h)
-        Intro()
-        HxSty(vbTab & "Ｗ (mm)" & vbTab & vbTab & ": " + String.Format(fmt, w) & vbCrLf)
-        HxSty(vbTab & "Ｈ (mm)" & vbTab & vbTab & ": " + String.Format(fmt, h) & vbCrLf)
-        RsltSty(vbTab & "Ｐ (m)" & vbTab & vbTab & ": " + String.Format(fmt, p) & vbCrLf)
-        RsltSty(vbTab & "Ｓ (m²)" & vbTab & vbTab & ": " + String.Format(fmt, s) & vbCrLf)
-        RsltSty(vbTab & "ブロック (個)" & vbTab & ": " + String.Format(fmt, block) & vbCrLf)
-        Credit()
-    End Sub
-
-    ''' <summary>
-    ''' First run.
+    ''' First run: check for an update, then calculate until the user stops.
     ''' </summary>
     Friend Sub FstRunApp()
-        ChkUpd()
-        RunApp()
+        HdrSty("アップデートの確認...")
+        CheckForUpdate()
+        Do
+            RunApp()
+        Loop While AskContinue()
     End Sub
+
+    ''' <summary>
+    ''' One calculation.
+    ''' </summary>
+    Private Sub RunApp()
+        Dim w = InpSum("W", "w", "")
+        Dim h = InpSum("H", "h", $"W = {FmtNum(w)}" & vbCrLf)
+        ' Process
+        Dim p = PerimeterM(w, h)
+        Dim s = SurfaceM2(w, h)
+        Dim block = BlockCount(p, s)
+        ' Output
+        Dim values = {FmtNum(w), FmtNum(h), FmtNum(p), FmtNum(s), FmtNum(block)}
+        Dim width = values.Max(Function(v) v.Length)
+        Intro()
+        HxSty(vbTab & "Ｗ (mm)" & vbTab & vbTab & ": " & values(0).PadLeft(width) & vbCrLf)
+        HxSty(vbTab & "Ｈ (mm)" & vbTab & vbTab & ": " & values(1).PadLeft(width) & vbCrLf)
+        RsltSty(vbTab & "Ｐ (m)" & vbTab & vbTab & ": " & values(2).PadLeft(width) & vbCrLf)
+        RsltSty(vbTab & "Ｓ (m²)" & vbTab & vbTab & ": " & values(3).PadLeft(width) & vbCrLf)
+        RsltSty(vbTab & "ブロック (個)" & vbTab & ": " & values(4).PadLeft(width) & vbCrLf)
+    End Sub
+
+    ''' <summary>
+    ''' Input the parts of one side and return their total in mm.
+    ''' The first part is required; after it, an empty value or 0 ends the list.
+    ''' </summary>
+    ''' <param name="total">Name of the total (W or H).</param>
+    ''' <param name="part">Name of one part (w or h).</param>
+    ''' <param name="before">History shown above, from the sides already entered.</param>
+    ''' <returns>Total in mm.</returns>
+    Private Function InpSum(total As String, part As String, before As String) As Decimal
+        Dim sum = 0D
+        Dim sHx = ""
+        Dim i = 0
+        Do
+            Intro()
+            HxSty(before)
+            If i > 0 Then
+                HxSty($"{total} = {sHx}" & vbCrLf)
+            End If
+            Dim mm As Decimal
+            If Not InpLen(vbTab & $"{part}{i + 1} = ", mm) Then
+                If i > 0 Then
+                    Return sum
+                End If
+                Continue Do ' the first part is required
+            End If
+            sum += mm
+            sHx &= If(i > 0, " + ", "") & FmtNum(mm)
+            i += 1
+        Loop
+    End Function
 #End Region
 
 #Region "Main"
@@ -192,28 +145,6 @@ Friend Module Common
             File.Delete(path)
         End If
     End Sub
-
-    ''' <summary>
-    ''' Convert to G.
-    ''' </summary>
-    ''' <param name="num">Number.</param>
-    ''' <returns>Number converted.</returns>
-    Private Function ConvertToG(num As Double)
-        Return If(num < 30, num * 910, num)
-    End Function
-
-    ''' <summary>
-    ''' Format number.
-    ''' </summary>
-    ''' <param name="w">Width.</param>
-    ''' <param name="h">Heigh.</param>
-    ''' <returns>Format.</returns>
-    Private Function FmtNo(w As Double, h As Double)
-        Dim wSize = w.ToString().Length
-        Dim hSize = h.ToString().Length
-        Dim maxSize = Max(wSize, hSize)
-        Return "{0," + maxSize.ToString() + ":####.#}"
-    End Function
 #End Region
 
 #Region "Timer"
@@ -321,34 +252,69 @@ Friend Module Common
     End Sub
 
     ''' <summary>
-    ''' Intro.
+    ''' Intro, with the input rules.
     ''' </summary>
     Private Sub Intro()
         Clear()
         IntroSty(My.Resources.gr_name & vbCrLf)
         IntroSty(My.Resources.cc_text & vbCrLf)
-        TitSty(vbCrLf & My.Resources.app_true_name & vbCrLf & vbCrLf)
+        TitSty(vbCrLf & My.Resources.app_true_name & vbCrLf)
+        CreditSty("※ 30 未満の数値はモジュール (×910 mm)、30 以上は mm。mm で指定する場合は「25mm」のように入力。" & vbCrLf)
+        CreditSty("※ W・H は各区間の合計で、長方形として計算します。空欄または 0 で次へ進みます。" & vbCrLf & vbCrLf)
     End Sub
 
     ''' <summary>
-    ''' Credit.
+    ''' Ask whether to calculate again.
     ''' </summary>
-    Private Sub Credit()
+    ''' <returns>True to continue.</returns>
+    Private Function AskContinue() As Boolean
         CreditSty(vbCrLf & "続行するには、任意のキーを押してください...")
-        ReadKey()
-        If Show("続けたいですか？", "質問", YesNo, Question, Button2) = DialogResult.Yes Then
-            RunApp()
-        End If
+        WaitKey()
+        Return Show("続けたいですか？", "質問", YesNo, Question, Button2) = DialogResult.Yes
+    End Function
+
+    ''' <summary>
+    ''' Wait for a key, also when the input is redirected.
+    ''' </summary>
+    Friend Sub WaitKey()
+        Try
+            ReadKey(True)
+        Catch ex As InvalidOperationException
+            ' input redirected: nothing to wait for
+        End Try
     End Sub
 
     ''' <summary>
-    ''' Input G.
+    ''' Read a line; end the app when the input is closed.
+    ''' </summary>
+    ''' <returns>Line typed.</returns>
+    Private Function ReadInput() As String
+        Dim line = ReadLine()
+        If line Is Nothing Then
+            Environment.Exit(0)
+        End If
+        Return line
+    End Function
+
+    ''' <summary>
+    ''' Input a length in mm (values below 30 are modules of 910 mm).
+    ''' Asks again on text that is not a number.
     ''' </summary>
     ''' <param name="caption">Caption.</param>
-    ''' <returns>Input value.</returns>
-    Private Function InpG(caption As String)
-        PrefInp(caption)
-        Return ConvertToG(Val(ReadLine))
+    ''' <param name="mm">Length in mm.</param>
+    ''' <returns>False when the user leaves it empty or types 0.</returns>
+    Private Function InpLen(caption As String, ByRef mm As Decimal) As Boolean
+        Do
+            PrefInp(caption)
+            Select Case ParseLength(ReadInput(), mm)
+                Case LengthInput.Valid
+                    Return True
+                Case LengthInput.Done
+                    Return False
+                Case Else
+                    ErrSty(vbCrLf & "数値を入力してください（例: 1500、1,500、2.5、25mm）。" & vbCrLf)
+            End Select
+        Loop
     End Function
 #End Region
 End Module
